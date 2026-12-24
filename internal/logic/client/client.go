@@ -58,6 +58,8 @@ func (s *sClient) Save(ctx context.Context, req *v1.SaveReq) (err error) {
 	var result sql.Result
 	sub := ctx.Value(consts.SUBJECT_KEY)
 	account := ctx.Value(consts.ACCOUNT_KEY)
+	// client_id 可能被改名，先取出旧值，保存后新旧缓存键都要清理。
+	oldClientId := s.clientIdById(ctx, req.Clients.Id)
 	if req.Clients.Id == 0 {
 		newObj := &do.Clients{}
 		gconv.Struct(req.Clients, newObj)
@@ -74,12 +76,19 @@ func (s *sClient) Save(ctx context.Context, req *v1.SaveReq) (err error) {
 	// if ra, er := result.RowsAffected(); ra == 0 || er != nil {
 	// 	return fmt.Errorf("save error ,no rows affected %s", er)
 	// }
-	return err
+	if err != nil {
+		return err
+	}
+	s.removeClientCache(ctx, oldClientId, req.Clients.ClientId)
+	return nil
 }
 func (s *sClient) Delete(ctx context.Context, req *v1.DeleteReq) (err error) {
-
-	_, err = dao.Clients.Ctx(ctx).Delete("id=?", req.Id)
-	return err
+	clientId := s.clientIdById(ctx, req.Id)
+	if _, err = dao.Clients.Ctx(ctx).Delete("id=?", req.Id); err != nil {
+		return err
+	}
+	s.removeClientCache(ctx, clientId)
+	return nil
 }
 func (s *sClient) GenerateSecret(ctx context.Context, req *v1.GenerateSecretReq) (string, error) {
 	count, err := dao.ClientSecrets.Ctx(ctx).Where("client_id=?", req.ClientId).Count()
@@ -113,6 +122,7 @@ func (s *sClient) GenerateSecret(ctx context.Context, req *v1.GenerateSecretReq)
 	if err != nil {
 		return "", err
 	}
+	s.removeClientCache(ctx, s.clientIdById(ctx, req.ClientId))
 	return secret, err
 }
 
@@ -122,8 +132,18 @@ func (s *sClient) GetSecrets(ctx context.Context, req *v1.GetClientSecretsReq) (
 	return items, err
 }
 func (s *sClient) DeleteSecret(ctx context.Context, req *v1.DeleteSecretReq) error {
-	_, err := dao.ClientSecrets.Ctx(ctx).Delete("id=?", req.Id)
-	return err
+	// 密钥属于客户端配置的一部分，删除后需按所属客户端清理缓存。
+	v, err := dao.ClientSecrets.Ctx(ctx).Where("id=?", req.Id).Value(dao.ClientSecrets.Columns().ClientId)
+	if err != nil {
+		return err
+	}
+	if _, err = dao.ClientSecrets.Ctx(ctx).Delete("id=?", req.Id); err != nil {
+		return err
+	}
+	if v != nil && !v.IsNil() {
+		s.removeClientCache(ctx, s.clientIdById(ctx, v))
+	}
+	return nil
 }
 func (s *sClient) SetCORS(ctx context.Context, req *v1.SetCORSReq) error {
 	_, err := dao.ClientCorsOrigins.Ctx(ctx).Delete("client_id=?", req.ClientId)
@@ -136,5 +156,29 @@ func (s *sClient) SetCORS(ctx context.Context, req *v1.SetCORSReq) error {
 			return err
 		}
 	}
+	s.removeClientCache(ctx, s.clientIdById(ctx, req.ClientId))
 	return err
+}
+
+// clientIdById 按 clients.id 取 client_id，用于定位 idx 服务端的客户端缓存键。
+func (s *sClient) clientIdById(ctx context.Context, id any) string {
+	if gconv.Int64(id) <= 0 {
+		return ""
+	}
+	v, err := dao.Clients.Ctx(ctx).Where("id=?", id).Value(dao.Clients.Columns().ClientId)
+	if err != nil {
+		g.Log().Error(ctx, "Client Load ClientId", "id", id, "error", err)
+		return ""
+	}
+	if v == nil || v.IsNil() {
+		return ""
+	}
+	return v.String()
+}
+
+// removeClientCache 清理 idx 服务端的客户端缓存，失败只记日志，不影响业务结果。
+func (s *sClient) removeClientCache(ctx context.Context, clientIds ...string) {
+	if err := common.RemoveClientCache(ctx, clientIds...); err != nil {
+		g.Log().Error(ctx, "Client Remove Cache", "clientIds", clientIds, "error", err)
+	}
 }

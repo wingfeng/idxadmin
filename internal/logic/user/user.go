@@ -3,11 +3,11 @@ package user
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/wingfeng/idx-oauth2/utils"
-	idxConsts "github.com/wingfeng/idx/consts"
 	v1 "github.com/wingfeng/idxadmin/api/user/v1"
 	"github.com/wingfeng/idxadmin/internal/consts"
 	"github.com/wingfeng/idxadmin/internal/dao"
@@ -38,9 +38,21 @@ func (s *sUser) Get(ctx context.Context, id int64) (*entity.Users, error) {
 	}
 }
 func (s *sUser) Delete(ctx context.Context, id int64) error {
-	_, err := dao.Users.Ctx(ctx).Delete("id=?", id)
-	//todo: Clean Cache after reset;
-	return err
+	//删除前取出用户名，删除后需要清理 idx 服务端的用户缓存
+	u, err := dao.Users.Ctx(ctx).One("id=?", id)
+	if err != nil {
+		return err
+	}
+	user := &entity.Users{}
+	u.Struct(user)
+
+	if _, err = dao.Users.Ctx(ctx).Delete("id=?", id); err != nil {
+		return err
+	}
+	if cerr := common.RemoveUserCache(ctx, strconv.FormatInt(id, 10), user.UserName); cerr != nil {
+		g.Log().Error(ctx, "User Delete", "User", id, "remove cache", cerr)
+	}
+	return nil
 }
 
 func (s *sUser) Save(ctx context.Context, req *v1.SaveReq) (err error) {
@@ -60,8 +72,10 @@ func (s *sUser) Save(ctx context.Context, req *v1.SaveReq) (err error) {
 		return fmt.Errorf("save error ,no rows affected %s", er)
 	}
 
-	//todo: Clean Cache after reset;
-	return err
+	if cerr := common.RemoveUserCache(ctx, strconv.FormatInt(int64(req.Id), 10), req.UserName); cerr != nil {
+		g.Log().Error(ctx, "User Save", "User", req.Id, "remove cache", cerr)
+	}
+	return nil
 }
 func (s *sUser) List(ctx context.Context, req *v1.ListReq) (*v1.ListRes, error) {
 
@@ -87,18 +101,10 @@ func (s *sUser) ResetPwd(ctx context.Context, req *v1.ResetPwdReq) (string, erro
 		u, _ := dao.Users.Ctx(ctx).One("id=?", req.Id)
 		user := &entity.Users{}
 		u.Struct(user)
-		key := idxConsts.CONST_USERPWDHashKEY + user.UserName
-		_, err = common.Cache.Remove(ctx, key)
-		if err != nil {
-			g.Log().Error(ctx, "User Reset Password", "User", req.Id, "remove pwd cache", err)
-		}
-		key = idxConsts.CONST_USERNAMEKEY + user.UserName
-		_, err = common.Cache.Remove(ctx, key)
-		if err != nil {
-			g.Log().Error(ctx, "User Reset Password", "User", req.Id, "remove user cache", err)
+		if cerr := common.RemoveUserCache(ctx, req.Id, user.UserName); cerr != nil {
+			g.Log().Error(ctx, "User Reset Password", "User", req.Id, "remove cache", cerr)
 		}
 
 	}
-	//todo: Clean Cache after reset;
 	return newPwd, err
 }

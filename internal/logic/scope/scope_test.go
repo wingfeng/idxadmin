@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	_ "github.com/gogf/gf/contrib/drivers/pgsql/v2"
 	"github.com/gogf/gf/v2/test/gtest"
 	"github.com/wingfeng/idxadmin/service"
 )

@@ -12,6 +12,8 @@ type Options struct {
 	UIPath    string
 	RedisUrl  string
 	RedisDB   int
+	// Tenant 与 idx-oauth2 的 TenantPath 对应，用于拼接与 idx 服务端一致的缓存键前缀。
+	Tenant string
 }
 
 // jwt:
@@ -48,6 +50,13 @@ func GetOptions(ctx context.Context) *Options {
 		op.RedisUrl = ""
 	} else {
 		op.RedisUrl = e.String()
+	}
+	e, err = g.Cfg().Get(ctx, "cache.tenant")
+	if err != nil || e.String() == "" {
+		// 缺省与 idx-oauth2 conf.DefaultConfig 的 TenantPath 保持一致。
+		op.Tenant = "idx"
+	} else {
+		op.Tenant = e.String()
 	}
 	return op
 }
